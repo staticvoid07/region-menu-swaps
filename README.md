@@ -29,7 +29,7 @@ Each of the Swaps, Shift-click swaps and Hides boxes takes one rule per line:
 - Matching is not case sensitive.
 - `*` is a wildcard, e.g. `Withdraw-*` or `*rune*`. An empty field matches anything.
 - Lines starting with `//` or `#` are ignored.
-- When several swap rules match, the one higher in the list wins.
+- When several swap rules match, the one lower in the list wins.
 - Entries inside sub menus (such as the max cape teleports) use their parent's target, so `Crafting guild, Max cape` works.
 - Shift-click swaps replace the regular swaps while shift is held.
 - Examine and Cancel are only hidden once the menu is opened, so the core Menu Entry Swapper's shift-click settings and spell cancelling keep working.

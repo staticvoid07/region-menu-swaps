@@ -302,19 +302,20 @@ public class RegionMenuSwapsPlugin extends Plugin
 		String topOption = Text.standardize(top.getOption());
 		String topTarget = Text.standardize(top.getTarget());
 
-		int bestRule = Integer.MAX_VALUE;
+		int bestRule = -1;
+		int lastRule = swaps.size() - 1;
 		int bestIndex = -1;
 		MenuEntry best = null;
 		boolean bestInSubMenu = false;
 
 		// Walk from the top of the menu down so that, between equally ranked rules, the entry nearest the top wins.
-		for (int i = topIndex; i >= 0 && bestRule > 0; i--)
+		for (int i = topIndex; i >= 0 && bestRule < lastRule; i--)
 		{
 			MenuEntry entry = entries[i];
 			String target = Text.standardize(entry.getTarget());
 
-			int rule = firstMatch(swaps, Text.standardize(entry.getOption()), target, topOption, topTarget);
-			if (rule != -1 && rule < bestRule)
+			int rule = lastMatch(swaps, Text.standardize(entry.getOption()), target, topOption, topTarget);
+			if (rule > bestRule)
 			{
 				bestRule = rule;
 				bestIndex = i;
@@ -338,8 +339,8 @@ public class RegionMenuSwapsPlugin extends Plugin
 					subTarget = target;
 				}
 
-				rule = firstMatch(swaps, Text.standardize(subEntry.getOption()), subTarget, topOption, topTarget);
-				if (rule != -1 && rule < bestRule)
+				rule = lastMatch(swaps, Text.standardize(subEntry.getOption()), subTarget, topOption, topTarget);
+				if (rule > bestRule)
 				{
 					bestRule = rule;
 					bestIndex = i;
@@ -385,6 +386,21 @@ public class RegionMenuSwapsPlugin extends Plugin
 	private static int firstMatch(List<MenuRule> rules, String option, String target, String topOption, String topTarget)
 	{
 		for (int i = 0; i < rules.size(); i++)
+		{
+			if (rules.get(i).matches(option, target, topOption, topTarget))
+			{
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	/**
+	 * Index of the lowest rule in the list that matches, so later lines take priority. -1 if none match.
+	 */
+	private static int lastMatch(List<MenuRule> rules, String option, String target, String topOption, String topTarget)
+	{
+		for (int i = rules.size() - 1; i >= 0; i--)
 		{
 			if (rules.get(i).matches(option, target, topOption, topTarget))
 			{

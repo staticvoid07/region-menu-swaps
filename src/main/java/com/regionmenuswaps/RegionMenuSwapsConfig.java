@@ -60,7 +60,7 @@ public interface RegionMenuSwapsConfig extends Config
 		keyName = "customSwaps",
 		name = "Swaps",
 		description = "Menu entries to move to left-click.<br>"
-			+ "When more than one rule matches, the higher line wins.<br><br>" + SYNTAX,
+			+ "When more than one rule matches, the lower line wins.<br><br>" + SYNTAX,
 		section = swapsSection,
 		position = 0
 	)
@@ -73,7 +73,7 @@ public interface RegionMenuSwapsConfig extends Config
 		keyName = "customShiftSwaps",
 		name = "Shift-click swaps",
 		description = "Menu entries to move to left-click while shift is held. These replace the regular swaps while shift is down.<br>"
-			+ "When more than one rule matches, the higher line wins.<br><br>" + SYNTAX,
+			+ "When more than one rule matches, the lower line wins.<br><br>" + SYNTAX,
 		section = shiftSwapsSection,
 		position = 0
 	)
