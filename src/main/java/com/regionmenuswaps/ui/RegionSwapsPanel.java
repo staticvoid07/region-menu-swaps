@@ -67,16 +67,7 @@ public class RegionSwapsPanel extends PluginPanel
 
 		activeStatusLabel.setFont(FontManager.getRunescapeSmallFont());
 		activeStatusLabel.setAlignmentX(LEFT_ALIGNMENT);
-		activeStatusLabel.setBorder(new EmptyBorder(0, 0, 4, 0));
 		header.add(activeStatusLabel);
-
-		JLabel hint = new JLabel(
-			"<html>Syntax: <i>option[, target[, topOption[, topTarget]]]</i><br>"
-				+ "* is a wildcard. Lower cards and lower lines win.</html>");
-		hint.setForeground(ColorScheme.LIGHT_GRAY_COLOR);
-		hint.setFont(FontManager.getRunescapeSmallFont());
-		hint.setAlignmentX(LEFT_ALIGNMENT);
-		header.add(hint);
 
 		emptyPanel.setContent("No region swaps",
 			"Stand in an area and click \"Add current region\", or click \"Add global\" for everywhere.");
