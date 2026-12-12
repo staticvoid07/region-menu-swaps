@@ -17,41 +17,21 @@ public class MenuRuleTest
 		assertNull(MenuRule.parse("// note"));
 		assertNull(MenuRule.parse("# note"));
 		assertNull(MenuRule.parse(", max cape"));
-		assertNull(MenuRule.parse("12342:"));
 	}
 
 	@Test
-	public void ruleWithoutRegionsAppliesEverywhere()
+	public void parsesOptionAndTarget()
 	{
 		MenuRule rule = MenuRule.parse("Crafting guild, Max cape");
-		assertTrue(rule.getRegions().isEmpty());
-		assertTrue(rule.appliesIn(12342));
-		assertTrue(rule.appliesIn(-1));
 		assertTrue(rule.matches("crafting guild", "max cape", "wear", "max cape"));
 		assertFalse(rule.matches("crafting guild", "max hood", "", ""));
 		assertFalse(rule.matches("tele to poh", "max cape", "", ""));
 	}
 
 	@Test
-	public void parsesRegionPrefix()
-	{
-		MenuRule rule = MenuRule.parse(" 12342, 11828 : Crafting guild, Max cape");
-		assertEquals(2, rule.getRegions().size());
-		assertTrue(rule.appliesIn(12342));
-		assertTrue(rule.appliesIn(11828));
-		assertFalse(rule.appliesIn(12850));
-		assertTrue(rule.matches("crafting guild", "max cape", "", ""));
-
-		MenuRule star = MenuRule.parse("*: Bank, Banker");
-		assertTrue(star.getRegions().isEmpty());
-		assertTrue(star.matches("bank", "banker", "", ""));
-	}
-
-	@Test
-	public void colonInTextIsNotARegionPrefix()
+	public void colonInTextWorksNormally()
 	{
 		MenuRule rule = MenuRule.parse("Teleport: home, *");
-		assertTrue(rule.getRegions().isEmpty());
 		assertTrue(rule.matches("teleport: home", "anything", "", ""));
 	}
 
@@ -93,11 +73,10 @@ public class MenuRuleTest
 	@Test
 	public void parseAllKeepsOrder()
 	{
-		List<MenuRule> rules = MenuRule.parseAll("a\n\n// skip\n12342: b\nc, d\n");
+		List<MenuRule> rules = MenuRule.parseAll("a\n\n// skip\nb\nc, d\n");
 		assertEquals(3, rules.size());
 		assertTrue(rules.get(0).matches("a", "", "", ""));
 		assertTrue(rules.get(1).matches("b", "", "", ""));
-		assertFalse(rules.get(1).appliesIn(1));
 		assertTrue(rules.get(2).matches("c", "d", "", ""));
 	}
 }

@@ -1,11 +1,27 @@
 package com.regionmenuswaps;
 
+import com.google.common.base.Strings;
+import com.google.gson.Gson;
+import com.google.gson.JsonSyntaxException;
+import com.google.gson.reflect.TypeToken;
 import com.google.inject.Provides;
+import com.regionmenuswaps.ui.RegionSwapsPanel;
+import java.awt.BasicStroke;
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.image.BufferedImage;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import javax.inject.Inject;
-import net.runelite.api.ChatMessageType;
+import javax.swing.JOptionPane;
+import javax.swing.SwingUtilities;
+import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.Client;
 import net.runelite.api.GameState;
 import net.runelite.api.KeyCode;
@@ -25,11 +41,13 @@ import net.runelite.api.widgets.WidgetUtil;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.eventbus.Subscribe;
-import net.runelite.client.events.ConfigChanged;
 import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
+import net.runelite.client.ui.ClientToolbar;
+import net.runelite.client.ui.NavigationButton;
 import net.runelite.client.util.Text;
 
+@Slf4j
 @PluginDescriptor(
 	name = "Region Menu Swaps",
 	description = "Custom left-click swaps, shift-click swaps and menu hides for any item or entity, optionally limited to specific regions",
@@ -37,7 +55,7 @@ import net.runelite.client.util.Text;
 )
 public class RegionMenuSwapsPlugin extends Plugin
 {
-	private static final int NO_REGION = -1;
+	public static final int NO_REGION = -1;
 
 	@Inject
 	private Client client;
@@ -46,20 +64,30 @@ public class RegionMenuSwapsPlugin extends Plugin
 	private ClientThread clientThread;
 
 	@Inject
-	private RegionMenuSwapsConfig config;
+	private ConfigManager configManager;
 
-	// All rules, as configured. Only touched on the client thread.
-	private List<MenuRule> swapRules = Collections.emptyList();
-	private List<MenuRule> shiftSwapRules = Collections.emptyList();
-	private List<MenuRule> hideRules = Collections.emptyList();
+	@Inject
+	private ClientToolbar clientToolbar;
 
-	// Rules active in the current region, rebuilt when the region or the config changes.
+	@Inject
+	private Gson gson;
+
+	/**
+	 * Profiles read/edited on the Swing thread.
+	 */
+	@Getter
+	private final List<RegionProfile> profiles = new CopyOnWriteArrayList<>();
+
+	// Compiled snapshot and region cache. Only touched on the client thread.
+	private List<CompiledProfile> compiledProfiles = Collections.emptyList();
 	private List<MenuRule> activeSwaps = Collections.emptyList();
 	private List<MenuRule> activeShiftSwaps = Collections.emptyList();
 	private List<MenuRule> activeHides = Collections.emptyList();
 	private int activeRegion = Integer.MIN_VALUE;
+	private int lastObservedRegion = Integer.MIN_VALUE;
 
-	private int lastPrintedRegion = Integer.MIN_VALUE;
+	private RegionSwapsPanel panel;
+	private NavigationButton navButton;
 
 	@Provides
 	RegionMenuSwapsConfig provideConfig(ConfigManager configManager)
@@ -70,45 +98,42 @@ public class RegionMenuSwapsPlugin extends Plugin
 	@Override
 	protected void startUp()
 	{
-		clientThread.invoke(this::loadRules);
+		loadProfiles();
+
+		panel = new RegionSwapsPanel(this);
+		navButton = NavigationButton.builder()
+			.tooltip("Region Menu Swaps")
+			.icon(createIcon())
+			.priority(7)
+			.panel(panel)
+			.build();
+		clientToolbar.addNavigation(navButton);
+
+		List<CompiledProfile> initialCompiled = compileEnabled(profiles);
+		clientThread.invoke(() ->
+		{
+			compiledProfiles = initialCompiled;
+			activeRegion = Integer.MIN_VALUE;
+			int region = currentRegion();
+			lastObservedRegion = region;
+			SwingUtilities.invokeLater(() -> updatePanelRegionStatus(region));
+		});
 	}
 
 	@Override
 	protected void shutDown()
 	{
+		clientToolbar.removeNavigation(navButton);
+		panel = null;
+		navButton = null;
+		profiles.clear();
 		clientThread.invoke(() ->
 		{
-			swapRules = shiftSwapRules = hideRules = Collections.emptyList();
+			compiledProfiles = Collections.emptyList();
 			activeSwaps = activeShiftSwaps = activeHides = Collections.emptyList();
 			activeRegion = Integer.MIN_VALUE;
-			lastPrintedRegion = Integer.MIN_VALUE;
+			lastObservedRegion = Integer.MIN_VALUE;
 		});
-	}
-
-	@Subscribe
-	public void onConfigChanged(ConfigChanged event)
-	{
-		if (!RegionMenuSwapsConfig.GROUP.equals(event.getGroup()))
-		{
-			return;
-		}
-
-		if ("printRegionId".equals(event.getKey()))
-		{
-			// print straight away when toggled on
-			clientThread.invoke(() -> lastPrintedRegion = Integer.MIN_VALUE);
-			return;
-		}
-
-		clientThread.invoke(this::loadRules);
-	}
-
-	private void loadRules()
-	{
-		swapRules = MenuRule.parseAll(config.customSwaps());
-		shiftSwapRules = MenuRule.parseAll(config.customShiftSwaps());
-		hideRules = MenuRule.parseAll(config.customHides());
-		activeRegion = Integer.MIN_VALUE;
 	}
 
 	@Subscribe
@@ -116,24 +141,236 @@ public class RegionMenuSwapsPlugin extends Plugin
 	{
 		if (event.getGameState() == GameState.LOGIN_SCREEN || event.getGameState() == GameState.HOPPING)
 		{
-			lastPrintedRegion = Integer.MIN_VALUE;
+			lastObservedRegion = NO_REGION;
+			activeRegion = Integer.MIN_VALUE;
+			SwingUtilities.invokeLater(() -> updatePanelRegionStatus(NO_REGION));
 		}
 	}
 
 	@Subscribe
 	public void onGameTick(GameTick event)
 	{
-		if (!config.printRegionId())
+		int region = currentRegion();
+		if (region != lastObservedRegion)
+		{
+			lastObservedRegion = region;
+			SwingUtilities.invokeLater(() -> updatePanelRegionStatus(region));
+		}
+	}
+
+	// ---- Panel API (called on the Swing thread) ----
+
+	public void addCurrentRegion()
+	{
+		clientThread.invoke(() ->
+		{
+			int region = currentRegion();
+			SwingUtilities.invokeLater(() ->
+			{
+				if (region == NO_REGION)
+				{
+					showNotLoggedInMessage();
+					return;
+				}
+				RegionProfile profile = new RegionProfile();
+				profile.setName("Region " + (profiles.size() + 1));
+				profile.setGlobal(false);
+				profile.addRegion(region);
+				profiles.add(profile);
+				saveProfiles();
+				rebuildPanel();
+			});
+		});
+	}
+
+	public void addGlobalProfile()
+	{
+		RegionProfile profile = new RegionProfile();
+		profile.setName("Global");
+		profile.setGlobal(true);
+		profiles.add(profile);
+		saveProfiles();
+		rebuildPanel();
+	}
+
+	public void includeCurrentRegion(RegionProfile profile)
+	{
+		clientThread.invoke(() ->
+		{
+			int region = currentRegion();
+			SwingUtilities.invokeLater(() ->
+			{
+				if (region == NO_REGION)
+				{
+					showNotLoggedInMessage();
+					return;
+				}
+				if (!profile.addRegion(region))
+				{
+					if (panel != null)
+					{
+						JOptionPane.showMessageDialog(
+							panel,
+							"Your current region is already included in this group.",
+							"Region Menu Swaps",
+							JOptionPane.INFORMATION_MESSAGE);
+					}
+					return;
+				}
+				saveProfiles();
+				updatePanelRegionStatus(region);
+			});
+		});
+	}
+
+	public void clearRegions(RegionProfile profile)
+	{
+		if (profile.getRegions() != null)
+		{
+			profile.getRegions().clear();
+		}
+		saveProfiles();
+		if (panel != null)
+		{
+			panel.updateRegionStatus(lastObservedRegion);
+		}
+	}
+
+	public void removeProfile(RegionProfile profile)
+	{
+		profiles.remove(profile);
+		saveProfiles();
+		rebuildPanel();
+	}
+
+	public void moveProfile(RegionProfile profile, int offset)
+	{
+		List<RegionProfile> copy = new ArrayList<>(profiles);
+		int index = copy.indexOf(profile);
+		int target = index + offset;
+		if (index < 0 || target < 0 || target >= copy.size())
 		{
 			return;
 		}
+		Collections.swap(copy, index, target);
+		profiles.clear();
+		profiles.addAll(copy);
+		saveProfiles();
+		rebuildPanel();
+	}
 
-		int region = currentRegion();
-		if (region != NO_REGION && region != lastPrintedRegion)
+	/**
+	 * Persists the current profiles and refreshes compiled rules on the client thread.
+	 */
+	public void saveProfiles()
+	{
+		if (profiles.isEmpty())
 		{
-			lastPrintedRegion = region;
-			client.addChatMessage(ChatMessageType.GAMEMESSAGE, "", "Region ID: " + region, null);
+			configManager.unsetConfiguration(RegionMenuSwapsConfig.GROUP, RegionMenuSwapsConfig.PROFILES_KEY);
 		}
+		else
+		{
+			configManager.setConfiguration(
+				RegionMenuSwapsConfig.GROUP,
+				RegionMenuSwapsConfig.PROFILES_KEY,
+				gson.toJson(new ArrayList<>(profiles)));
+		}
+
+		List<CompiledProfile> snapshot = compileEnabled(profiles);
+		clientThread.invoke(() ->
+		{
+			compiledProfiles = snapshot;
+			activeRegion = Integer.MIN_VALUE;
+		});
+
+		if (panel != null)
+		{
+			panel.refreshActiveStatus();
+		}
+	}
+
+	private void showNotLoggedInMessage()
+	{
+		if (panel != null)
+		{
+			JOptionPane.showMessageDialog(
+				panel,
+				"Log in to the game first to capture your current region.",
+				"Region Menu Swaps",
+				JOptionPane.INFORMATION_MESSAGE);
+		}
+	}
+
+	private void rebuildPanel()
+	{
+		if (panel != null)
+		{
+			panel.rebuild();
+		}
+	}
+
+	private void updatePanelRegionStatus(int regionId)
+	{
+		if (panel != null)
+		{
+			panel.updateRegionStatus(regionId);
+		}
+	}
+
+	private void loadProfiles()
+	{
+		profiles.clear();
+		String json = configManager.getConfiguration(RegionMenuSwapsConfig.GROUP, RegionMenuSwapsConfig.PROFILES_KEY);
+		if (Strings.isNullOrEmpty(json))
+		{
+			return;
+		}
+		try
+		{
+			List<RegionProfile> loaded = gson.fromJson(json, new TypeToken<List<RegionProfile>>()
+			{
+			}.getType());
+			if (loaded != null)
+			{
+				for (RegionProfile profile : loaded)
+				{
+					if (profile.getRegions() == null)
+					{
+						profile.setRegions(new ArrayList<>());
+					}
+					if (profile.getSwaps() == null)
+					{
+						profile.setSwaps("");
+					}
+					if (profile.getShiftSwaps() == null)
+					{
+						profile.setShiftSwaps("");
+					}
+					if (profile.getHides() == null)
+					{
+						profile.setHides("");
+					}
+					profiles.add(profile);
+				}
+			}
+		}
+		catch (JsonSyntaxException e)
+		{
+			log.warn("Unable to load region menu swap profiles", e);
+		}
+	}
+
+	private static List<CompiledProfile> compileEnabled(List<RegionProfile> source)
+	{
+		List<CompiledProfile> compiled = new ArrayList<>();
+		for (RegionProfile profile : source)
+		{
+			if (profile.isEnabled())
+			{
+				compiled.add(new CompiledProfile(profile));
+			}
+		}
+		return Collections.unmodifiableList(compiled);
 	}
 
 	/**
@@ -141,6 +378,10 @@ public class RegionMenuSwapsPlugin extends Plugin
 	 */
 	private int currentRegion()
 	{
+		if (client.getGameState() != GameState.LOGGED_IN)
+		{
+			return NO_REGION;
+		}
 		Player player = client.getLocalPlayer();
 		if (player == null)
 		{
@@ -158,22 +399,21 @@ public class RegionMenuSwapsPlugin extends Plugin
 		}
 
 		activeRegion = region;
-		activeSwaps = filterByRegion(swapRules, region);
-		activeShiftSwaps = filterByRegion(shiftSwapRules, region);
-		activeHides = filterByRegion(hideRules, region);
-	}
-
-	private static List<MenuRule> filterByRegion(List<MenuRule> rules, int region)
-	{
-		List<MenuRule> active = new ArrayList<>();
-		for (MenuRule rule : rules)
+		List<MenuRule> swaps = new ArrayList<>();
+		List<MenuRule> shiftSwaps = new ArrayList<>();
+		List<MenuRule> hides = new ArrayList<>();
+		for (CompiledProfile profile : compiledProfiles)
 		{
-			if (rule.appliesIn(region))
+			if (profile.appliesIn(region))
 			{
-				active.add(rule);
+				swaps.addAll(profile.swaps);
+				shiftSwaps.addAll(profile.shiftSwaps);
+				hides.addAll(profile.hides);
 			}
 		}
-		return active;
+		activeSwaps = swaps;
+		activeShiftSwaps = shiftSwaps;
+		activeHides = hides;
 	}
 
 	// Runs after the core menu entry swapper and most other swap plugins, so region specific rules win.
@@ -448,5 +688,58 @@ public class RegionMenuSwapsPlugin extends Plugin
 		}
 
 		return false;
+	}
+
+	private static BufferedImage createIcon()
+	{
+		BufferedImage image = new BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB);
+		Graphics2D g = image.createGraphics();
+		g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+
+		g.setColor(new Color(45, 50, 58));
+		g.fillRoundRect(1, 1, 14, 14, 4, 4);
+		g.setColor(new Color(220, 138, 0));
+		g.setStroke(new BasicStroke(1.2f));
+		g.drawRoundRect(1, 1, 14, 14, 4, 4);
+
+		// Top arrow pointing right
+		g.setColor(Color.WHITE);
+		g.drawLine(4, 5, 11, 5);
+		g.drawLine(9, 3, 11, 5);
+		g.drawLine(9, 7, 11, 5);
+
+		// Bottom arrow pointing left
+		g.setColor(new Color(255, 165, 0));
+		g.drawLine(4, 11, 11, 11);
+		g.drawLine(6, 9, 4, 11);
+		g.drawLine(6, 13, 4, 11);
+
+		g.dispose();
+		return image;
+	}
+
+	private static final class CompiledProfile
+	{
+		private final boolean global;
+		private final Set<Integer> regions;
+		private final List<MenuRule> swaps;
+		private final List<MenuRule> shiftSwaps;
+		private final List<MenuRule> hides;
+
+		CompiledProfile(RegionProfile profile)
+		{
+			this.global = profile.isGlobal();
+			this.regions = profile.getRegions() == null
+				? Collections.emptySet()
+				: Collections.unmodifiableSet(new HashSet<>(profile.getRegions()));
+			this.swaps = MenuRule.parseAll(profile.getSwaps());
+			this.shiftSwaps = MenuRule.parseAll(profile.getShiftSwaps());
+			this.hides = MenuRule.parseAll(profile.getHides());
+		}
+
+		boolean appliesIn(int regionId)
+		{
+			return global || (regionId != NO_REGION && regions.contains(regionId));
+		}
 	}
 }

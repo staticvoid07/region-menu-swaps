@@ -2,23 +2,18 @@ package com.regionmenuswaps;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 
 /**
- * A single swap or hide rule, parsed from one line of config text.
+ * A single swap or hide rule, parsed from one line of text.
  * <p>
- * Syntax: {@code [regionIds:] option[, target[, topOption[, topTarget]]]}
+ * Syntax: {@code option[, target[, topOption[, topTarget]]]}
  * <ul>
- *     <li>{@code regionIds} is an optional comma separated list of region IDs. Without it (or with {@code *}),
- *     the rule applies everywhere.</li>
- *     <li>Each text field is case insensitive and supports {@code *} as a wildcard. An empty field matches
+ *     <li>Each field is case insensitive and supports {@code *} as a wildcard. An empty field matches
  *     anything.</li>
  *     <li>{@code topOption}/{@code topTarget} restrict the rule to menus whose current left-click entry
  *     matches.</li>
@@ -29,12 +24,6 @@ import lombok.RequiredArgsConstructor;
 @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
 final class MenuRule
 {
-	private static final Pattern REGION_PREFIX = Pattern.compile("^\\s*(\\*|[\\d\\s,]*\\d[\\d\\s,]*)\\s*:(.*)$");
-
-	/**
-	 * Regions this rule is active in. Empty means every region.
-	 */
-	private final Set<Integer> regions;
 	/**
 	 * A null pattern matches anything.
 	 */
@@ -42,11 +31,6 @@ final class MenuRule
 	private final Pattern target;
 	private final Pattern topOption;
 	private final Pattern topTarget;
-
-	boolean appliesIn(int regionId)
-	{
-		return regions.isEmpty() || regions.contains(regionId);
-	}
 
 	/**
 	 * All arguments must already be standardized (tags removed, lower case, trimmed).
@@ -94,14 +78,6 @@ final class MenuRule
 			return null;
 		}
 
-		Set<Integer> regions = Collections.emptySet();
-		Matcher m = REGION_PREFIX.matcher(s);
-		if (m.matches())
-		{
-			regions = parseRegions(m.group(1));
-			s = m.group(2);
-		}
-
 		String[] parts = s.split(",", -1);
 		Pattern option = compile(parts[0]);
 		if (option == null)
@@ -110,39 +86,11 @@ final class MenuRule
 		}
 
 		return new MenuRule(
-			regions,
 			option,
 			parts.length > 1 ? compile(parts[1]) : null,
 			parts.length > 2 ? compile(parts[2]) : null,
 			parts.length > 3 ? compile(parts[3]) : null
 		);
-	}
-
-	private static Set<Integer> parseRegions(String s)
-	{
-		if (s.trim().equals("*"))
-		{
-			return Collections.emptySet();
-		}
-
-		Set<Integer> regions = new HashSet<>();
-		for (String id : s.split(","))
-		{
-			id = id.trim();
-			if (id.isEmpty())
-			{
-				continue;
-			}
-			try
-			{
-				regions.add(Integer.parseInt(id));
-			}
-			catch (NumberFormatException ignored)
-			{
-				// out of int range, skip
-			}
-		}
-		return Collections.unmodifiableSet(regions);
 	}
 
 	/**
